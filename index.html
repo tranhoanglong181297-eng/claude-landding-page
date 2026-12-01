@@ -470,6 +470,12 @@
         <h2 data-animation="animate__fadeInUp" class="text-center text-3xl font-bold text-white md:text-4xl">Sẵn Sàng Bắt Đầu Chưa?</h2>
 
         <div data-animation="animate__fadeInUp" data-delay="100" class="mt-10 rounded-2xl border border-white/10 bg-card p-6 md:p-8">
+          <button type="button" id="google-login" class="btn-outline flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm disabled:cursor-wait disabled:opacity-60">
+            <span class="text-base font-extrabold text-white" aria-hidden="true">G</span> Đăng ký bằng Google
+          </button>
+          <p id="social-status" class="mt-3 text-center text-sm" role="status"></p>
+          <p class="my-4 text-center text-sm text-gray-500">hoặc tự nhập thông tin</p>
+
           <form id="register-form" class="space-y-4" novalidate>
             <div>
               <label for="name" class="mb-1.5 block text-sm font-medium text-white">Họ và tên <span class="text-brand">*</span></label>
@@ -615,14 +621,26 @@
     const FORM_ENDPOINT = '';
 
     // Chỉ tải Firebase khi cần, để lỗi mạng không làm hỏng phần còn lại của trang
-    let firestorePromise;
-    const loadFirestore = () => {
-      firestorePromise ??= Promise.all([
-        import(`${FIREBASE_SDK}/firebase-app.js`),
-        import(`${FIREBASE_SDK}/firebase-firestore.js`)
-      ]).then(([{ initializeApp }, sdk]) => ({ db: sdk.getFirestore(initializeApp(firebaseConfig)), sdk }))
-        .catch((error) => { firestorePromise = undefined; throw error; });
-      return firestorePromise;
+    let appPromise;
+    const loadApp = () => {
+      appPromise ??= import(`${FIREBASE_SDK}/firebase-app.js`)
+        .then(({ initializeApp }) => initializeApp(firebaseConfig))
+        .catch((error) => { appPromise = undefined; throw error; });
+      return appPromise;
+    };
+
+    const loadFirestore = async () => {
+      const [app, sdk] = await Promise.all([loadApp(), import(`${FIREBASE_SDK}/firebase-firestore.js`)]);
+      return { db: sdk.getFirestore(app), sdk };
+    };
+
+    let authReady; // có giá trị sau khi SDK đăng nhập đã tải xong
+    const loadAuth = async () => {
+      const [app, sdk] = await Promise.all([loadApp(), import(`${FIREBASE_SDK}/firebase-auth.js`)]);
+      const auth = sdk.getAuth(app);
+      auth.languageCode = 'vi';
+      authReady = { auth, sdk };
+      return authReady;
     };
 
     const saveRegistration = async (form) => {
@@ -817,7 +835,46 @@
       });
     };
 
-    setupForm('register-form', 'register-status', 'Đăng ký thành công! Chúng tôi sẽ liên hệ với bạn sớm.');
+    /* ---------- Điền sẵn thông tin bằng Google ---------- */
+    const googleButton = document.getElementById('google-login');
+    const socialStatus = document.getElementById('social-status');
+    const authErrors = {
+      'auth/popup-closed-by-user': 'Bạn đã đóng cửa sổ đăng nhập.',
+      'auth/cancelled-popup-request': 'Bạn đã đóng cửa sổ đăng nhập.',
+      'auth/popup-blocked': 'Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép cửa sổ bật lên rồi thử lại.'
+    };
+
+    // Tải trước để cửa sổ đăng nhập mở ngay khi bấm, tránh bị trình duyệt chặn
+    loadAuth().catch((error) => console.error(error));
+
+    googleButton.addEventListener('click', async () => {
+      setStatus(socialStatus, '', '');
+      googleButton.disabled = true;
+      try {
+        const { auth, sdk } = authReady || await loadAuth();
+        const { user } = await sdk.signInWithPopup(auth, new sdk.GoogleAuthProvider());
+        const profile = user.providerData[0] || {};
+        const values = { name: user.displayName || profile.displayName, email: user.email || profile.email };
+        Object.entries(values).forEach(([id, value]) => {
+          if (!value) return;
+          const input = document.getElementById(id);
+          input.value = value;
+          validate(input);
+        });
+        // Chỉ cần lấy họ tên và email, không giữ phiên đăng nhập
+        await sdk.signOut(auth);
+
+        setStatus(socialStatus, 'Đã điền thông tin. Bạn bổ sung phần còn lại rồi bấm "Gửi đăng ký".', '#4ADE80');
+        document.getElementById(values.email ? 'phone' : 'email').focus();
+      } catch (error) {
+        console.error(error);
+        setStatus(socialStatus, authErrors[error.code] || 'Không đăng nhập được. Bạn vui lòng tự nhập thông tin.', '#F87171');
+      } finally {
+        googleButton.disabled = false;
+      }
+    });
+
+    setupForm('register-form', 'register-status','Đăng ký thành công! Chúng tôi sẽ liên hệ với bạn sớm.');
     setupForm('newsletter-form', 'newsletter-status', 'Cảm ơn bạn đã đăng ký nhận tin!');
   })();
   </script>
