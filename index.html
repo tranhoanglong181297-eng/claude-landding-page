@@ -473,19 +473,25 @@
           <form id="register-form" class="space-y-4" novalidate>
             <div>
               <label for="name" class="mb-1.5 block text-sm font-medium text-white">Họ và tên <span class="text-brand">*</span></label>
-              <input id="name" name="name" type="text" required autocomplete="name" class="field" placeholder="Nguyễn Văn A" aria-describedby="name-error">
+              <input id="name" name="name" type="text" required maxlength="100" autocomplete="name" class="field" placeholder="Nguyễn Văn A" aria-describedby="name-error">
               <p id="name-error" class="mt-1 hidden text-sm text-red-400">Vui lòng nhập họ và tên.</p>
             </div>
             <div>
               <label for="email" class="mb-1.5 block text-sm font-medium text-white">Email <span class="text-brand">*</span></label>
-              <input id="email" name="email" type="email" required autocomplete="email" class="field" placeholder="ban@example.com" aria-describedby="email-error">
+              <input id="email" name="email" type="email" required maxlength="150" autocomplete="email" class="field" placeholder="ban@example.com" aria-describedby="email-error">
               <p id="email-error" class="mt-1 hidden text-sm text-red-400">Vui lòng nhập email đúng định dạng.</p>
             </div>
             <div>
-              <label for="phone" class="mb-1.5 block text-sm font-medium text-white">Số điện thoại <span class="text-gray-500">(không bắt buộc)</span></label>
-              <input id="phone" name="phone" type="tel" autocomplete="tel" class="field" placeholder="09xx xxx xxx">
+              <label for="phone" class="mb-1.5 block text-sm font-medium text-white">Số điện thoại <span class="text-brand">*</span></label>
+              <input id="phone" name="phone" type="tel" required maxlength="20" autocomplete="tel" class="field" placeholder="09xx xxx xxx" aria-describedby="phone-error">
+              <p id="phone-error" class="mt-1 hidden text-sm text-red-400">Vui lòng nhập số điện thoại hợp lệ (9–15 chữ số).</p>
             </div>
-            <button type="submit" class="btn-primary w-full rounded-xl py-3.5 animate__animated animate__pulse animate__infinite animate__slow">Đăng Ký Ngay</button>
+            <div>
+              <label for="message" class="mb-1.5 block text-sm font-medium text-white">Nội dung cần tư vấn <span class="text-brand">*</span></label>
+              <textarea id="message" name="message" rows="4" required maxlength="1000" class="field resize-y" placeholder="Bạn muốn được tư vấn điều gì?" aria-describedby="message-error"></textarea>
+              <p id="message-error" class="mt-1 hidden text-sm text-red-400">Vui lòng nhập nội dung cần tư vấn.</p>
+            </div>
+            <button type="submit" class="btn-primary w-full rounded-xl py-3.5 disabled:cursor-wait disabled:opacity-60 animate__animated animate__pulse animate__infinite animate__slow">Gửi đăng ký</button>
             <p id="register-status" class="text-center text-sm" role="status"></p>
           </form>
 
@@ -592,9 +598,53 @@
 
   <script>
   (() => {
-    // Dán URL nhận dữ liệu (Formspree, Google Apps Script, API riêng...) để form gửi thật.
+    // Form đăng ký tư vấn lưu vào Firebase Firestore.
+    // apiKey của Firebase web là thông tin công khai; dữ liệu được bảo vệ bằng Firestore Security Rules.
+    const firebaseConfig = {
+      apiKey: "AIzaSyByqm3DZf9gOW17DPBYcrzAy_4TW45W3sg",
+      authDomain: "claude-landing-page-9f580.firebaseapp.com",
+      projectId: "claude-landing-page-9f580",
+      storageBucket: "claude-landing-page-9f580.firebasestorage.app",
+      messagingSenderId: "633518069248",
+      appId: "1:633518069248:web:e9d5ac3b1d1ddc6eb72ae5"
+    };
+    const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/11.6.1';
+
+    // Dán URL nhận dữ liệu cho form bản tin (Formspree, Google Apps Script, API riêng...).
     // Khi còn để trống, trang sẽ báo rõ là thông tin CHƯA được gửi.
     const FORM_ENDPOINT = '';
+
+    // Chỉ tải Firebase khi cần, để lỗi mạng không làm hỏng phần còn lại của trang
+    let firestorePromise;
+    const loadFirestore = () => {
+      firestorePromise ??= Promise.all([
+        import(`${FIREBASE_SDK}/firebase-app.js`),
+        import(`${FIREBASE_SDK}/firebase-firestore.js`)
+      ]).then(([{ initializeApp }, sdk]) => ({ db: sdk.getFirestore(initializeApp(firebaseConfig)), sdk }))
+        .catch((error) => { firestorePromise = undefined; throw error; });
+      return firestorePromise;
+    };
+
+    const saveRegistration = async (form) => {
+      const { db, sdk } = await loadFirestore();
+      const data = new FormData(form);
+      const field = (key) => String(data.get(key)).trim();
+      const write = sdk.addDoc(sdk.collection(db, 'register_users'), {
+        name: field('name'),
+        email: field('email'),
+        phone: field('phone'),
+        message: field('message'),
+        createdAt: sdk.serverTimestamp()
+      });
+      // Khi mất mạng, addDoc chờ vô hạn nên cần giới hạn thời gian
+      let timer;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 15000); });
+      try {
+        await Promise.race([write, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
 
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -708,7 +758,9 @@
 
     const validate = (input) => {
       const value = input.value.trim();
-      const valid = input.type === 'email' ? emailPattern.test(value) : value !== '';
+      let valid = value !== '';
+      if (input.type === 'email') valid = emailPattern.test(value);
+      if (input.type === 'tel') valid = /^\+?\d{9,15}$/.test(value.replace(/[\s.\-()]/g, ''));
       input.setAttribute('aria-invalid', String(!valid));
       const error = document.getElementById(`${input.id}-error`);
       if (error) error.classList.toggle('hidden', valid);
@@ -734,18 +786,25 @@
           return;
         }
 
-        if (!FORM_ENDPOINT) {
+        const useFirestore = formId === 'register-form';
+        if (!useFirestore && !FORM_ENDPOINT) {
           setStatus(status, 'Bản demo: thông tin chưa được gửi đi. Vui lòng gọi hotline 0236.3.779.779.', '#FBBF24');
           return;
         }
 
         const button = form.querySelector('[type="submit"]');
+        const label = button.textContent;
         button.disabled = true;
+        button.textContent = 'Đang gửi...';
         try {
-          const data = new FormData(form);
-          data.append('form', formId);
-          const response = await fetch(FORM_ENDPOINT, { method: 'POST', body: data, headers: { Accept: 'application/json' } });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          if (useFirestore) {
+            await saveRegistration(form);
+          } else {
+            const data = new FormData(form);
+            data.append('form', formId);
+            const response = await fetch(FORM_ENDPOINT, { method: 'POST', body: data, headers: { Accept: 'application/json' } });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          }
           form.reset();
           setStatus(status, successMessage, '#4ADE80');
         } catch (error) {
@@ -753,6 +812,7 @@
           setStatus(status, 'Gửi không thành công. Vui lòng thử lại hoặc gọi hotline.', '#F87171');
         } finally {
           button.disabled = false;
+          button.textContent = label;
         }
       });
     };
